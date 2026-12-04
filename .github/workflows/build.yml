@@ -1,0 +1,71 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - name: Generate Android platform
+        run: |
+          flutter create --platforms=android --org com.salah.reminder --project-name salah_reminder .
+          rm -rf test
+      - name: Patch Android config
+        run: |
+          python3 - <<'PY'
+          import re
+          m = 'android/app/src/main/AndroidManifest.xml'
+          s = open(m, encoding='utf-8').read()
+          perms = '''<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+              <uses-permission android:name="android.permission.VIBRATE"/>
+              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+              '''
+          s = s.replace('<application', perms + '<application', 1)
+          s = re.sub(r'android:label="[^"]*"', 'android:label="مواقيت الصلاة"', s, count=1)
+          recv = '''<receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+                  <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                          <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                          <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
+                      </intent-filter>
+                  </receiver>
+              '''
+          s = s.replace('</application>', recv + '</application>', 1)
+          open(m, 'w', encoding='utf-8').write(s)
+
+          g = 'android/app/build.gradle'
+          s = open(g, encoding='utf-8').read()
+          s = s.replace('android {', 'android {\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n    }', 1)
+          # تعطيل R8 لأنه يكسر الإشعارات المجدولة في نسخة release
+          s = s.replace('release {', 'release {\n            minifyEnabled false\n            shrinkResources false', 1)
+          s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'\n}\n"
+          open(g, 'w', encoding='utf-8').write(s)
+
+          sg = 'android/settings.gradle'
+          s = open(sg, encoding='utf-8').read()
+          s = re.sub(r'(org\.jetbrains\.kotlin\.android"\s+version\s+")[0-9.]+', r'\g<1>1.9.24', s)
+          open(sg, 'w', encoding='utf-8').write(s)
+          PY
+          grep -n "minifyEnabled" android/app/build.gradle
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: salah-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
